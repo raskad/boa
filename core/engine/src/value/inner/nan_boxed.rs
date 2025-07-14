@@ -107,7 +107,7 @@
 #![allow(clippy::inline_always)]
 
 use crate::{
-    JsBigInt, JsObject, JsSymbol, JsVariant, bigint::RawBigInt, object::ErasedVTableObject,
+    JsBigInt, JsObject, JsSymbol, JsVariant, bigint::JsBigIntInner, object::ErasedVTableObject,
     symbol::RawJsSymbol,
 };
 use boa_gc::{Finalize, GcBox, Gc, TaggedGc, Trace, custom_trace};
@@ -437,7 +437,7 @@ impl NanBoxedValue {
     #[must_use]
     #[inline(always)]
     pub(crate) fn bigint(value: JsBigInt) -> Self {
-        let ptr = value.into_raw().cast_mut();
+        let ptr = value.into_raw();
         let addr = bits::tag_pointer(ptr, bits::MASK_BIGINT);
         Self::from_object_like(ptr, addr)
     }
@@ -589,7 +589,7 @@ impl NanBoxedValue {
         // SAFETY: This is guaranteed by the caller.
         unsafe {
             ManuallyDrop::new(JsBigInt::from_raw(
-                self.ptr.with_addr(addr).cast::<RawBigInt>().cast_const(),
+                self.ptr.with_addr(addr).cast::<GcBox<JsBigIntInner>>(),
             ))
         }
     }

@@ -1,32 +1,67 @@
 //! Boa's implementation of ECMAScript's bigint primitive type.
 
 use crate::{JsData, JsResult, JsString, builtins::Number, error::JsNativeError};
-use boa_gc::{Finalize, Trace};
+#[cfg(not(feature = "jsvalue-enum"))]
+use boa_gc::GcBox;
+use boa_gc::{Finalize, Gc, Trace, empty_trace};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, ToPrimitive, Zero, pow::Pow};
+#[cfg(not(feature = "jsvalue-enum"))]
+use std::ptr::NonNull;
 use std::{
     fmt::{self, Display},
     ops::{Add, BitAnd, BitOr, BitXor, Div, Mul, Neg, Rem, Shl, Shr, Sub},
-    rc::Rc,
 };
 
 /// The raw bigint type.
 pub type RawBigInt = num_bigint::BigInt;
 
-#[cfg(feature = "deser")]
-use serde::{Deserialize, Serialize};
-
 /// JavaScript bigint primitive rust type.
-#[allow(
-    clippy::unsafe_derive_deserialize,
-    reason = "unsafe methods do not add invariants that need to be held"
-)]
-#[cfg_attr(feature = "deser", derive(Serialize, Deserialize))]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Trace, Finalize, JsData)]
 // Safety: `JsBigInt` doesn't contain any traceable types.
-#[boa_gc(unsafe_empty_trace)]
+#[derive(Debug, Clone, Trace, Finalize, JsData)]
+#[boa_gc(unsafe_no_drop)]
 pub struct JsBigInt {
-    inner: Rc<RawBigInt>,
+    inner: Gc<JsBigIntInner>,
+}
+
+impl Eq for JsBigInt {}
+
+impl PartialEq for JsBigInt {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.bigint == other.inner.bigint
+    }
+}
+
+impl Ord for JsBigInt {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.inner.bigint.cmp(&other.inner.bigint)
+    }
+}
+
+impl PartialOrd for JsBigInt {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl std::hash::Hash for JsBigInt {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.bigint.hash(state);
+    }
+}
+
+/// The inner representation of the `JsBigInt`.
+#[derive(Finalize, Debug)]
+pub(crate) struct JsBigIntInner {
+    bigint: RawBigInt,
+}
+
+unsafe impl Trace for JsBigIntInner {
+    empty_trace!();
 }
 
 impl JsBigInt {
@@ -41,7 +76,9 @@ impl JsBigInt {
     #[must_use]
     pub fn zero() -> Self {
         Self {
-            inner: Rc::new(RawBigInt::zero()),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::zero(),
+            }),
         }
     }
 
@@ -49,7 +86,7 @@ impl JsBigInt {
     #[inline]
     #[must_use]
     pub fn is_zero(&self) -> bool {
-        self.inner.is_zero()
+        self.inner.bigint.is_zero()
     }
 
     /// Create a [`JsBigInt`] with value `1`.
@@ -57,7 +94,9 @@ impl JsBigInt {
     #[must_use]
     pub fn one() -> Self {
         Self {
-            inner: Rc::new(RawBigInt::one()),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::one(),
+            }),
         }
     }
 
@@ -65,14 +104,14 @@ impl JsBigInt {
     #[inline]
     #[must_use]
     pub fn is_one(&self) -> bool {
-        self.inner.is_one()
+        self.inner.bigint.is_one()
     }
 
     /// Convert bigint to string with radix.
     #[inline]
     #[must_use]
     pub fn to_string_radix(&self, radix: u32) -> String {
-        self.inner.to_str_radix(radix)
+        self.inner.bigint.to_str_radix(radix)
     }
 
     /// Converts the `BigInt` to a f64 type.
@@ -81,7 +120,7 @@ impl JsBigInt {
     #[inline]
     #[must_use]
     pub fn to_f64(&self) -> f64 {
-        self.inner.to_f64().unwrap_or(f64::INFINITY)
+        self.inner.bigint.to_f64().unwrap_or(f64::INFINITY)
     }
 
     /// Converts the `BigInt` to a i128 type.
@@ -90,7 +129,7 @@ impl JsBigInt {
     #[inline]
     #[must_use]
     pub fn to_i128(&self) -> i128 {
-        self.inner.to_i128().unwrap_or(i128::MAX)
+        self.inner.bigint.to_i128().unwrap_or(i128::MAX)
     }
 
     /// Converts a string to a `BigInt` with the specified radix.
@@ -98,7 +137,9 @@ impl JsBigInt {
     #[must_use]
     pub fn from_string_radix(buf: &str, radix: u32) -> Option<Self> {
         Some(Self {
-            inner: Rc::new(RawBigInt::parse_bytes(buf.as_bytes(), radix)?),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::parse_bytes(buf.as_bytes(), radix)?,
+            }),
         })
     }
 
@@ -195,10 +236,11 @@ impl JsBigInt {
     pub fn pow(x: &Self, y: &Self) -> JsResult<Self> {
         let y = y
             .inner
+            .bigint
             .to_biguint()
             .ok_or_else(|| JsNativeError::range().with_message("BigInt negative exponent"))?;
 
-        let num_bits = (x.inner.bits() as f64
+        let num_bits = (x.inner.bigint.bits() as f64
             * y.to_f64().expect("Unable to convert from BigUInt to f64"))
         .floor()
             + 1f64;
@@ -209,15 +251,15 @@ impl JsBigInt {
                 .into());
         }
 
-        Ok(Self::new(x.inner.as_ref().clone().pow(y)))
+        Ok(Self::new(x.inner.bigint.clone().pow(y)))
     }
 
     /// Performs the `>>` operation.
     #[inline]
     pub fn shift_right(x: &Self, y: &Self) -> JsResult<Self> {
-        match y.inner.to_i32() {
-            Some(n) if n > 0 => Ok(Self::new(x.inner.as_ref().clone().shr(n as usize))),
-            Some(n) => Ok(Self::new(x.inner.as_ref().clone().shl(n.unsigned_abs()))),
+        match y.inner.bigint.to_i32() {
+            Some(n) if n > 0 => Ok(Self::new(x.inner.bigint.clone().shr(n as usize))),
+            Some(n) => Ok(Self::new(x.inner.bigint.clone().shl(n.unsigned_abs()))),
             None => Err(JsNativeError::range()
                 .with_message("Maximum BigInt size exceeded")
                 .into()),
@@ -227,9 +269,9 @@ impl JsBigInt {
     /// Performs the `<<` operation.
     #[inline]
     pub fn shift_left(x: &Self, y: &Self) -> JsResult<Self> {
-        match y.inner.to_i32() {
-            Some(n) if n > 0 => Ok(Self::new(x.inner.as_ref().clone().shl(n as usize))),
-            Some(n) => Ok(Self::new(x.inner.as_ref().clone().shr(n.unsigned_abs()))),
+        match y.inner.bigint.to_i32() {
+            Some(n) if n > 0 => Ok(Self::new(x.inner.bigint.clone().shl(n as usize))),
+            Some(n) => Ok(Self::new(x.inner.bigint.clone().shr(n.unsigned_abs()))),
             None => Err(JsNativeError::range()
                 .with_message("Maximum BigInt size exceeded")
                 .into()),
@@ -247,63 +289,63 @@ impl JsBigInt {
     #[inline]
     #[must_use]
     pub fn mod_floor(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.mod_floor(&y.inner))
+        Self::new(x.inner.bigint.mod_floor(&y.inner.bigint))
     }
 
     /// Performs the `+` operation.
     #[inline]
     #[must_use]
     pub fn add(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().add(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().add(&y.inner.bigint))
     }
 
     /// Performs the `-` operation.
     #[inline]
     #[must_use]
     pub fn sub(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().sub(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().sub(&y.inner.bigint))
     }
 
     /// Performs the `*` operation.
     #[inline]
     #[must_use]
     pub fn mul(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().mul(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().mul(&y.inner.bigint))
     }
 
     /// Performs the `/` operation.
     #[inline]
     #[must_use]
     pub fn div(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().div(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().div(&y.inner.bigint))
     }
 
     /// Performs the `%` operation.
     #[inline]
     #[must_use]
     pub fn rem(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().rem(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().rem(&y.inner.bigint))
     }
 
     /// Performs the `&` operation.
     #[inline]
     #[must_use]
     pub fn bitand(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().bitand(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().bitand(&y.inner.bigint))
     }
 
     /// Performs the `|` operation.
     #[inline]
     #[must_use]
     pub fn bitor(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().bitor(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().bitor(&y.inner.bigint))
     }
 
     /// Performs the `^` operation.
     #[inline]
     #[must_use]
     pub fn bitxor(x: &Self, y: &Self) -> Self {
-        Self::new(x.inner.as_ref().clone().bitxor(y.inner.as_ref()))
+        Self::new(x.inner.bigint.clone().bitxor(&y.inner.bigint))
     }
 
     /// Performs the unary `-` operation.
@@ -321,7 +363,7 @@ impl JsBigInt {
     }
 
     pub(crate) fn as_inner(&self) -> &RawBigInt {
-        &self.inner
+        &self.inner.bigint
     }
 
     /// Consumes the [`JsBigInt`], returning a pointer to [`RawBigInt`].
@@ -330,9 +372,9 @@ impl JsBigInt {
     /// [`JsBigInt::from_raw`].
     #[inline]
     #[must_use]
-    #[allow(unused, reason = "only used in nan-boxed implementation of JsValue")]
-    pub(crate) fn into_raw(self) -> *const RawBigInt {
-        Rc::into_raw(self.inner)
+    #[cfg(not(feature = "jsvalue-enum"))]
+    pub(crate) fn into_raw(self) -> *mut GcBox<JsBigIntInner> {
+        Gc::into_raw(self.inner).as_ptr()
     }
 
     /// Constructs a `JsBigInt` from a pointer to [`RawBigInt`].
@@ -346,19 +388,19 @@ impl JsBigInt {
     /// even if the returned `JsBigInt` is never accessed.
     #[inline]
     #[must_use]
-    #[allow(unused, reason = "only used in nan-boxed implementation of JsValue")]
-    pub(crate) unsafe fn from_raw(ptr: *const RawBigInt) -> Self {
-        Self {
-            // SAFETY: the validity of `ptr` is guaranteed by the caller.
-            inner: unsafe { Rc::from_raw(ptr) },
-        }
+    #[cfg(not(feature = "jsvalue-enum"))]
+    pub(crate) unsafe fn from_raw(raw: *mut GcBox<JsBigIntInner>) -> Self {
+        // SAFETY: the validity of `ptr` is guaranteed by the caller.
+        let inner = unsafe { Gc::from_raw(NonNull::new_unchecked(raw)) };
+
+        JsBigInt { inner }
     }
 }
 
 impl Display for JsBigInt {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.inner, f)
+        Display::fmt(&self.inner.bigint, f)
     }
 }
 
@@ -366,7 +408,9 @@ impl From<RawBigInt> for JsBigInt {
     #[inline]
     fn from(value: RawBigInt) -> Self {
         Self {
-            inner: Rc::new(value),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -375,7 +419,7 @@ impl From<Box<RawBigInt>> for JsBigInt {
     #[inline]
     fn from(value: Box<RawBigInt>) -> Self {
         Self {
-            inner: value.into(),
+            inner: Gc::new(JsBigIntInner { bigint: *value }),
         }
     }
 }
@@ -384,7 +428,9 @@ impl From<i8> for JsBigInt {
     #[inline]
     fn from(value: i8) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -393,7 +439,9 @@ impl From<u8> for JsBigInt {
     #[inline]
     fn from(value: u8) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -402,7 +450,9 @@ impl From<i16> for JsBigInt {
     #[inline]
     fn from(value: i16) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -411,7 +461,9 @@ impl From<u16> for JsBigInt {
     #[inline]
     fn from(value: u16) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -420,7 +472,9 @@ impl From<i32> for JsBigInt {
     #[inline]
     fn from(value: i32) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -429,7 +483,9 @@ impl From<u32> for JsBigInt {
     #[inline]
     fn from(value: u32) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -438,7 +494,9 @@ impl From<i64> for JsBigInt {
     #[inline]
     fn from(value: i64) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -447,7 +505,9 @@ impl From<u64> for JsBigInt {
     #[inline]
     fn from(value: u64) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -456,7 +516,9 @@ impl From<i128> for JsBigInt {
     #[inline]
     fn from(value: i128) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -465,7 +527,9 @@ impl From<u128> for JsBigInt {
     #[inline]
     fn from(value: u128) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -474,7 +538,9 @@ impl From<isize> for JsBigInt {
     #[inline]
     fn from(value: isize) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -483,7 +549,9 @@ impl From<usize> for JsBigInt {
     #[inline]
     fn from(value: usize) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: Gc::new(JsBigIntInner {
+                bigint: RawBigInt::from(value),
+            }),
         }
     }
 }
@@ -517,14 +585,14 @@ impl TryFrom<f64> for JsBigInt {
 impl PartialEq<i32> for JsBigInt {
     #[inline]
     fn eq(&self, other: &i32) -> bool {
-        self.inner.as_ref() == &RawBigInt::from(*other)
+        self.inner.bigint == RawBigInt::from(*other)
     }
 }
 
 impl PartialEq<JsBigInt> for i32 {
     #[inline]
     fn eq(&self, other: &JsBigInt) -> bool {
-        &RawBigInt::from(*self) == other.inner.as_ref()
+        RawBigInt::from(*self) == other.inner.bigint
     }
 }
 
@@ -532,7 +600,7 @@ impl PartialEq<f64> for JsBigInt {
     #[inline]
     fn eq(&self, other: &f64) -> bool {
         other.fract().is_zero()
-            && RawBigInt::from_f64(*other).is_some_and(|bigint| self.inner.as_ref() == &bigint)
+            && RawBigInt::from_f64(*other).is_some_and(|bigint| self.inner.bigint == bigint)
     }
 }
 
@@ -540,6 +608,6 @@ impl PartialEq<JsBigInt> for f64 {
     #[inline]
     fn eq(&self, other: &JsBigInt) -> bool {
         self.fract().is_zero()
-            && RawBigInt::from_f64(*self).is_some_and(|bigint| other.inner.as_ref() == &bigint)
+            && RawBigInt::from_f64(*self).is_some_and(|bigint| other.inner.bigint == bigint)
     }
 }
