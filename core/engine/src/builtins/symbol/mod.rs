@@ -18,8 +18,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::{hash::BuildHasherDefault, sync::LazyLock};
-
 use crate::{
     Context, JsArgs, JsResult, JsString,
     builtins::BuiltInObject,
@@ -33,36 +31,30 @@ use crate::{
     symbol::JsSymbol,
     value::JsValue,
 };
-use dashmap::DashMap;
-use rustc_hash::FxHasher;
+use rustc_hash::FxHashMap;
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 
-static GLOBAL_SYMBOL_REGISTRY: LazyLock<GlobalSymbolRegistry> =
-    LazyLock::new(GlobalSymbolRegistry::new);
-
-type FxDashMap<K, V> = DashMap<K, V, BuildHasherDefault<FxHasher>>;
-
-// We previously used `JsString` instead of `Box<[u16]>` for this, but since the glocal symbol
+// We previously used `JsString` instead of `Box<[u16]>` for this, but since the global symbol
 // registry needed to be global, we had to either make `JsString` thread-safe or directly store
 // its info into the registry. `JsSymbol` is already a pretty niche feature of JS, and we expect only
 // advanced users to utilize it. On the other hand, almost every JS programmer uses `JsString`s, and
 // the first option would impact performance for all `JsString`s in general. For those reasons, we
 // opted for the second option, but we should try to optimize this in the future.
-struct GlobalSymbolRegistry {
-    keys: FxDashMap<Box<[u16]>, JsSymbol>,
-    symbols: FxDashMap<JsSymbol, Box<[u16]>>,
+pub(crate) struct GlobalSymbolRegistry {
+    keys: FxHashMap<Box<[u16]>, JsSymbol>,
+    symbols: FxHashMap<JsSymbol, Box<[u16]>>,
 }
 
 impl GlobalSymbolRegistry {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            keys: FxDashMap::default(),
-            symbols: FxDashMap::default(),
+            keys: FxHashMap::default(),
+            symbols: FxHashMap::default(),
         }
     }
 
-    fn get_or_create_symbol(&self, key: &JsString) -> JsResult<JsSymbol> {
+    fn get_or_create_symbol(&mut self, key: &JsString) -> JsResult<JsSymbol> {
         let slice = key.iter().collect::<Vec<_>>();
         if let Some(symbol) = self.keys.get(&slice[..]) {
             return Ok(symbol.clone());
@@ -326,7 +318,8 @@ impl Symbol {
         // 4. Let newSymbol be a new unique Symbol value whose [[Description]] value is stringKey.
         // 5. Append the Record { [[Key]]: stringKey, [[Symbol]]: newSymbol } to the GlobalSymbolRegistry List.
         // 6. Return newSymbol.
-        GLOBAL_SYMBOL_REGISTRY
+        context
+            .global_symbol_registry
             .get_or_create_symbol(&string_key)
             .map(JsValue::from)
     }
@@ -340,7 +333,11 @@ impl Symbol {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-symbol.prototype.keyfor
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/keyFor
-    pub(crate) fn key_for(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    pub(crate) fn key_for(
+        _: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 1. If Type(sym) is not Symbol, throw a TypeError exception.
         let sym = args.get_or_undefined(0).as_symbol().ok_or_else(|| {
             JsNativeError::typ().with_message("Symbol.keyFor: sym is not a symbol")
@@ -351,7 +348,8 @@ impl Symbol {
         // 3. Assert: GlobalSymbolRegistry does not currently contain an entry for sym.
         // 4. Return undefined.
 
-        Ok(GLOBAL_SYMBOL_REGISTRY
+        Ok(context
+            .global_symbol_registry
             .get_key(&sym)
             .map(JsValue::from)
             .unwrap_or_default())

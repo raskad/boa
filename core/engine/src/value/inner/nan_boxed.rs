@@ -647,7 +647,7 @@ impl NanBoxedValue {
         // SAFETY: This is guaranteed by the caller.
         unsafe {
             ManuallyDrop::new(JsSymbol::from_raw(NonNull::new_unchecked(
-                self.ptr.with_addr(addr).cast::<RawJsSymbol>(),
+                self.ptr.with_addr(addr).cast::<GcBox<RawJsSymbol>>(),
             )))
         }
     }

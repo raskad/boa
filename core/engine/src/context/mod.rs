@@ -13,6 +13,7 @@ use intrinsics::Intrinsics;
 use temporal_rs::tzdb::FsTzdbProvider;
 
 use crate::builtins::atomics::AsyncPendingWaiters;
+use crate::builtins::symbol::GlobalSymbolRegistry;
 use crate::job::Job;
 use crate::module::DynModuleLoader;
 use crate::vm::RuntimeLimits;
@@ -131,6 +132,8 @@ pub struct Context {
     pub(crate) pending_waiters: AsyncPendingWaiters,
 
     data: HostDefined,
+
+    pub(crate) global_symbol_registry: GlobalSymbolRegistry,
 }
 
 impl std::fmt::Debug for Context {
@@ -1140,6 +1143,7 @@ impl ContextBuilder {
             can_block: self.can_block,
             pending_waiters: AsyncPendingWaiters::new(),
             data: HostDefined::default(),
+            global_symbol_registry: GlobalSymbolRegistry::new(),
         };
 
         builtins::set_default_global_bindings(&mut context)?;
