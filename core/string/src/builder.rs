@@ -1,8 +1,8 @@
 use crate::{DATA_OFFSET, JsStr, JsStrVariant, JsString, RawJsString, TaggedLen, alloc_overflow};
+use boa_gc::{Gc, TaggedGc};
 
 use std::{
     alloc::{Layout, alloc, dealloc, realloc},
-    cell::Cell,
     marker::PhantomData,
     ops::{Add, AddAssign},
     ptr::{self, NonNull},
@@ -357,30 +357,48 @@ impl<D: Copy> JsStringBuilder<D> {
         }
         let len = self.len();
 
-        // Shrink to fit the length.
+        // Ensure the allocation is shrunk to fit the length for accurate byte count
         if len != self.capacity() {
             let layout = Self::new_layout(self.len());
             self.allocate_inner(layout);
         }
 
-        let inner = self.inner;
+        // Extract the raw bytes from the builder's inner buffer.
+        let byte_count = self.allocated_data_byte_len();
+        let bytes: Vec<u8> = if self.is_allocated() {
+            // SAFETY: inner is allocated and contains `byte_count` initialized bytes.
+            unsafe { std::slice::from_raw_parts(self.data().cast::<u8>(), byte_count).to_vec() }
+        } else {
+            Vec::new()
+        };
 
-        // SAFETY:
-        // `NonNull` verified for us that the pointer returned by `alloc` is valid,
-        // meaning we can write to its pointed memory.
-        unsafe {
-            inner.as_ptr().write(RawJsString {
-                tagged_len: TaggedLen::new(len, latin1),
-                refcount: Cell::new(1),
-                data: [0; 0],
-            });
+        // Free the underlying raw allocation if any, to avoid leaking memory.
+        if self.is_allocated() {
+            // SAFETY: TODO
+            let layout = unsafe { self.current_layout() };
+            // SAFETY: TODO
+            unsafe {
+                dealloc(self.inner.as_ptr().cast(), layout);
+            }
         }
 
-        // Tell the compiler not to call the destructor of `JsStringBuilder`,
-        // becuase we move inner `RawJsString` to `JsString`.
+        // Prevent Drop from running which would attempt to free again.
         std::mem::forget(self);
 
-        JsString { ptr: inner }
+        // Convert bytes to boxed slice and allocate a JsStringBox in the GC.
+        let boxed = bytes.into_boxed_slice();
+        let tagged_len = TaggedLen::new(len, latin1);
+        let js_box = crate::JsStringBox {
+            tagged_len,
+            data: boxed,
+        };
+        let gc = crate::Gc::new(js_box);
+        // SAFETY: TODO
+        unsafe {
+            JsString {
+                ptr: TaggedGc::from_gc(gc),
+            }
+        }
     }
 }
 

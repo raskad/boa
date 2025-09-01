@@ -438,7 +438,6 @@ name = "boa_gc"
 version = "0.20.0"
 dependencies = [
  "boa_macros",
- "boa_string",
  "either",
  "hashbrown 0.15.5",
  "icu_locale_core",
@@ -564,6 +563,7 @@ dependencies = [
 name = "boa_string"
 version = "0.20.0"
 dependencies = [
+ "boa_gc",
  "fast-float2",
  "itoa",
  "paste",

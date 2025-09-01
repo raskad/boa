@@ -14,6 +14,7 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
+use boa_engine::string::StaticJsStrings;
 use boa_engine::JsVariant;
 use boa_engine::property::Attribute;
 use boa_engine::{
@@ -285,7 +286,7 @@ pub struct Console {
 
 impl Console {
     /// Name of the built-in `console` property.
-    pub const NAME: JsString = js_string!("console");
+    pub const NAME: JsString = StaticJsStrings::CONSOLE;
 
     /// Modify the context to include the `console` object.
     ///

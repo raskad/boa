@@ -99,6 +99,7 @@ impl<T: Trace + 'static> Clone for TaggedGc<T> {
 
 impl<T: Trace + 'static> Drop for TaggedGc<T> {
     fn drop(&mut self) {
+        // dbg!(core::any::type_name::<T>());
         let addr = self.0.inner_ptr().addr().get();
         if addr & 1 == 0 {
             // SAFETY: We have checked that the pointer is not a tag, so we can safely drop it.

@@ -16,6 +16,8 @@ itoa.workspace = true
 rustc-hash = { workspace = true, features = ["std"] }
 ryu-js.workspace = true
 
+boa_gc.workspace = true
+
 static_assertions.workspace = true
 paste.workspace = true
 fast-float2.workspace = true

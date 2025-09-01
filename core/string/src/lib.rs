@@ -30,17 +30,19 @@ pub use crate::{
     iter::Iter,
     str::{JsStr, JsStrVariant},
 };
-use std::fmt::Write;
+use boa_gc::{Finalize, Gc, GcBox, TaggedGc, Trace, UnwrappedTaggedGcRef, empty_trace};
 use std::{
-    alloc::{Layout, alloc, dealloc},
-    cell::Cell,
+    alloc::{Layout, alloc},
     convert::Infallible,
     hash::{Hash, Hasher},
-    process::abort,
+    mem::size_of,
     ptr::{self, NonNull},
     str::FromStr,
 };
-use std::{borrow::Cow, mem::ManuallyDrop};
+use std::{fmt::Write, mem::ManuallyDrop};
+// keep old raw pointer representation for now to avoid cargo cyclic deps with boa_gc
+use std::borrow::Cow;
+use std::marker::PhantomData;
 
 fn alloc_overflow() -> ! {
     panic!("detected overflow during string allocation")
@@ -188,29 +190,62 @@ impl TaggedLen {
     }
 }
 
+/// Sized GC-backed representation for strings. We store the tagged length (len<<1 | latin1)
+/// and the raw bytes in a boxed slice so we can allocate it inside a `Gc` easily.
+#[derive(Debug)]
+pub struct JsStringBox {
+    tagged_len: TaggedLen,
+    data: Box<[u8]>,
+}
+
+impl JsStringBox {
+    fn is_latin1(&self) -> bool {
+        self.tagged_len.is_latin1()
+    }
+
+    fn len(&self) -> usize {
+        self.tagged_len.len()
+    }
+}
+
+// SAFETY: This implementation is safe because the boxed slice only contains bytes, which are
+// not subject to garbage collection. Therefore, there are no references to GC-managed memory
+// within the boxed slice.
+unsafe impl Trace for JsStringBox {
+    empty_trace!();
+}
+
+impl Finalize for JsStringBox {}
+
 /// The raw representation of a [`JsString`] in the heap.
+#[derive(Trace, Finalize)]
 #[repr(C)]
 #[allow(missing_debug_implementations)]
+// Safety: JsSymbol does not contain any objects which needs to be traced,
+// so this is safe.
+#[boa_gc(unsafe_empty_trace)]
 pub struct RawJsString {
-    tagged_len: TaggedLen,
-    refcount: Cell<usize>,
+    /// length without tag bits
+    len: usize,
+    /// latin1 flag stored separately now
+    latin1: u8,
     data: [u8; 0],
 }
 
 impl RawJsString {
     const fn is_latin1(&self) -> bool {
-        self.tagged_len.is_latin1()
+        self.latin1 != 0
     }
 
     const fn len(&self) -> usize {
-        self.tagged_len.len()
+        self.len
     }
 }
 
 const DATA_OFFSET: usize = size_of::<RawJsString>();
 
 enum Unwrapped<'a> {
-    Heap(NonNull<RawJsString>),
+    Heap(&'a JsStringBox),
     Static(&'a JsStr<'static>),
 }
 
@@ -224,9 +259,23 @@ enum Unwrapped<'a> {
 ///
 /// We define some commonly used string constants in an interner. For these strings, we don't allocate
 /// memory on the heap to reduce the overhead of memory allocation and reference counting.
+#[derive(Trace, Finalize)]
+#[boa_gc(unsafe_empty_trace)]
 #[allow(clippy::module_name_repetitions)]
+
 pub struct JsString {
-    ptr: NonNull<RawJsString>,
+    ptr: TaggedGc<JsStringBox>,
+}
+
+// JsString should always be pointer sized.
+static_assertions::assert_eq_size!(JsString, *const ());
+
+impl Clone for JsString {
+    fn clone(&self) -> Self {
+        Self {
+            ptr: self.ptr.clone(),
+        }
+    }
 }
 
 // JsString should always be pointer sized.
@@ -483,8 +532,8 @@ impl JsString {
     /// [`JsString::from_raw`].
     #[inline]
     #[must_use]
-    pub fn into_raw(self) -> NonNull<RawJsString> {
-        ManuallyDrop::new(self).ptr
+    pub fn into_raw(self) -> NonNull<GcBox<JsStringBox>> {
+        ManuallyDrop::new(self).ptr.as_inner_ptr()
     }
 
     /// Constructs a `JsString` from a pointer to `RawJsString`.
@@ -498,8 +547,13 @@ impl JsString {
     /// even if the returned `JsString` is never accessed.
     #[inline]
     #[must_use]
-    pub unsafe fn from_raw(ptr: NonNull<RawJsString>) -> Self {
-        Self { ptr }
+    pub unsafe fn from_raw(ptr: NonNull<GcBox<JsStringBox>>) -> Self {
+        // SAFETY: `ptr` is guaranteed to be non-null and valid since it comes from `into_raw`.
+        unsafe {
+            Self {
+                ptr: TaggedGc::from_gc(Gc::from_raw(ptr)),
+            }
+        }
     }
 }
 
@@ -509,21 +563,25 @@ static_assertions::const_assert!(align_of::<*const JsStr<'static>>() >= 2);
 impl JsString {
     /// Create a [`JsString`] from a static js string.
     #[must_use]
-    pub const fn from_static_js_str(src: &'static JsStr<'static>) -> Self {
-        let src = ptr::from_ref(src);
-
-        // SAFETY: A reference cannot be null, so this is safe.
-        //
-        // TODO: Replace once `NonNull::from_ref()` is stabilized.
-        let ptr = unsafe { NonNull::new_unchecked(src.cast_mut()) };
-
-        // SAFETY:
-        // - Adding one to an aligned pointer will tag the pointer's last bit.
-        // - The pointer's provenance remains unchanged, so this is safe.
-        let tagged_ptr = unsafe { ptr.byte_add(1) };
-
+    pub fn from_static_js_str(src: &'static JsStr<'static>) -> Self {
+        // Represent static strings by storing a tag derived from the static JsStr pointer.
+        // This function can't be const because pointer arithmetic and pointer-to-integer
+        // casts are not allowed in const contexts on stable Rust. Call sites requiring
+        // const initialization must use the generated tag constants instead.
+        let src_ptr = src as *const JsStr<'static> as usize;
+        let tag = src_ptr >> 1;
         JsString {
-            ptr: tagged_ptr.cast::<RawJsString>(),
+            ptr: TaggedGc::from_tag(tag),
+        }
+    }
+
+    /// Construct JsString directly from a tag value (used by generated code that stores
+    /// static tags as `usize` constants).
+    #[inline]
+    #[must_use]
+    pub const fn from_static_tag(tag: usize) -> Self {
+        JsString {
+            ptr: TaggedGc::from_tag(tag),
         }
     }
 
@@ -531,18 +589,29 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn is_static(&self) -> bool {
-        self.ptr.addr().get() & 1 != 0
+        matches!(self.ptr.unwrap_ref(), UnwrappedTaggedGcRef::Tag(_))
     }
 
     pub(crate) fn unwrap(&self) -> Unwrapped<'_> {
-        if self.is_static() {
-            // SAFETY: Static pointer is tagged and already checked, so this is safe.
-            let ptr = unsafe { self.ptr.byte_sub(1) };
+        match self.ptr.unwrap_ref() {
+            UnwrappedTaggedGcRef::Ptr(gc) => Unwrapped::Heap(&**gc),
+            UnwrappedTaggedGcRef::Tag(tag) => {
+                // There are two valid tag encodings for statics:
+                // - Compile-time generated tags: store the index into RAW_STATICS as the tag.
+                // - Runtime tags (from pointer): store (addr >> 1) as tag.
+                // If the tag is a valid index into RAW_STATICS, use it.
+                if tag < crate::common::raw_statics_len() {
+                    // SAFETY: tag is a valid index into RAW_STATICS, which is &'static.
+                    let s: &JsStr<'static> = crate::common::raw_statics_get(tag);
+                    return Unwrapped::Static(s);
+                }
 
-            // SAFETY: A static pointer always points to a valid JsStr, so this is safe.
-            Unwrapped::Static(unsafe { ptr.cast::<JsStr<'static>>().as_ref() })
-        } else {
-            Unwrapped::Heap(self.ptr)
+                // Otherwise, reconstruct pointer from shifted address (runtime tag).
+                let addr = tag << 1;
+                let js_ptr = ptr::without_provenance_mut::<JsStr<'static>>(addr);
+                // SAFETY: The pointer was originally derived from a &'static JsStr and stored as a tag.
+                unsafe { Unwrapped::Static(&*js_ptr) }
+            }
         }
     }
 
@@ -550,26 +619,20 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn as_str(&self) -> JsStr<'_> {
-        let ptr = match self.unwrap() {
-            Unwrapped::Heap(ptr) => ptr.as_ptr(),
-            Unwrapped::Static(js_str) => return *js_str,
-        };
-
-        // SAFETY:
-        // - Unwrapped heap ptr is always a valid heap allocated RawJsString.
-        // - Length of a heap allocated string always contains the correct size of the string.
-        unsafe {
-            let tagged_len = (*ptr).tagged_len;
-            let len = tagged_len.len();
-            let is_latin1 = tagged_len.is_latin1();
-            let ptr = (&raw const (*ptr).data).cast::<u8>();
-
-            if is_latin1 {
-                JsStr::latin1(std::slice::from_raw_parts(ptr, len))
-            } else {
-                // SAFETY: Raw data string is always correctly aligned when allocated.
-                #[allow(clippy::cast_ptr_alignment)]
-                JsStr::utf16(std::slice::from_raw_parts(ptr.cast::<u16>(), len))
+        match self.unwrap() {
+            Unwrapped::Static(js_str) => js_str.clone(),
+            Unwrapped::Heap(boxed) => {
+                let len = boxed.len();
+                let is_latin1 = boxed.is_latin1();
+                if is_latin1 {
+                    JsStr::latin1(&*boxed.data)
+                } else {
+                    // Convert bytes (native endian u16 sequence) into u16 slice
+                    // SAFETY: data length should be len * 2 for utf16
+                    let ptr = boxed.data.as_ptr() as *const u16;
+                    // SAFETY: Caller expects a JsStr::utf16 with correct length
+                    unsafe { JsStr::utf16(std::slice::from_raw_parts(ptr, len)) }
+                }
             }
         }
     }
@@ -598,53 +661,41 @@ impl JsString {
             full_count = sum;
         }
 
-        let ptr = Self::allocate_inner(full_count, latin1_encoding);
+        // Build bytes similarly to `from_slice_skip_interning`
+        let mut vec = if latin1_encoding {
+            Vec::with_capacity(full_count)
+        } else {
+            Vec::with_capacity(full_count * 2)
+        };
 
-        let string = {
-            // SAFETY: `allocate_inner` guarantees that `ptr` is a valid pointer.
-            let mut data = unsafe { (&raw mut (*ptr.as_ptr()).data).cast::<u8>() };
-            for &string in strings {
-                // SAFETY:
-                // The sum of all `count` for each `string` equals `full_count`, and since we're
-                // iteratively writing each of them to `data`, `copy_non_overlapping` always stays
-                // in-bounds for `count` reads of each string and `full_count` writes to `data`.
-                //
-                // Each `string` must be properly aligned to be a valid slice, and `data` must be
-                // properly aligned by `allocate_inner`.
-                //
-                // `allocate_inner` must return a valid pointer to newly allocated memory, meaning
-                // `ptr` and all `string`s should never overlap.
-                unsafe {
-                    // NOTE: The aligment is checked when we allocate the array.
-                    #[allow(clippy::cast_ptr_alignment)]
-                    match (latin1_encoding, string.variant()) {
-                        (true, JsStrVariant::Latin1(s)) => {
-                            let count = s.len();
-                            ptr::copy_nonoverlapping(s.as_ptr(), data.cast::<u8>(), count);
-                            data = data.cast::<u8>().add(count).cast::<u8>();
-                        }
-                        (false, JsStrVariant::Latin1(s)) => {
-                            let count = s.len();
-                            for (i, byte) in s.iter().enumerate() {
-                                *data.cast::<u16>().add(i) = u16::from(*byte);
-                            }
-                            data = data.cast::<u16>().add(count).cast::<u8>();
-                        }
-                        (false, JsStrVariant::Utf16(s)) => {
-                            let count = s.len();
-                            ptr::copy_nonoverlapping(s.as_ptr(), data.cast::<u16>(), count);
-                            data = data.cast::<u16>().add(count).cast::<u8>();
-                        }
-                        (true, JsStrVariant::Utf16(_)) => {
-                            unreachable!("Already checked that it's latin1 encoding")
-                        }
+        for &s in strings {
+            match (latin1_encoding, s.variant()) {
+                (true, JsStrVariant::Latin1(s)) => vec.extend_from_slice(s),
+                (false, JsStrVariant::Latin1(s)) => {
+                    for byte in s {
+                        vec.extend_from_slice(&u16::from(*byte).to_ne_bytes());
                     }
                 }
+                (false, JsStrVariant::Utf16(s)) => {
+                    for &u in s {
+                        vec.extend_from_slice(&u.to_ne_bytes());
+                    }
+                }
+                (true, JsStrVariant::Utf16(_)) => {
+                    unreachable!("Already checked that it's latin1 encoding")
+                }
             }
-            Self {
-                // SAFETY: We already know it's a valid heap pointer.
-                ptr: unsafe { NonNull::new_unchecked(ptr.as_ptr()) },
-            }
+        }
+
+        let boxed = vec.into_boxed_slice();
+        let tagged_len = TaggedLen::new(full_count, latin1_encoding);
+        let js_box = JsStringBox {
+            tagged_len,
+            data: boxed,
+        };
+        let gc = Gc::new(js_box);
+        let string = JsString {
+            ptr: TaggedGc::from_gc(gc),
         };
 
         StaticJsStrings::get_string(&string.as_str()).unwrap_or(string)
@@ -689,7 +740,7 @@ impl JsString {
         #[allow(clippy::cast_ptr_alignment)]
         // SAFETY:
         // The layout size of `RawJsString` is never zero, since it has to store
-        // the length of the string and the reference count.
+        // the length of the string.
         let inner = unsafe { alloc(layout).cast::<RawJsString>() };
 
         // We need to verify that the pointer returned by `alloc` is not null, otherwise
@@ -703,8 +754,8 @@ impl JsString {
         unsafe {
             // Write the first part, the `RawJsString`.
             inner.as_ptr().write(RawJsString {
-                tagged_len: TaggedLen::new(str_len, latin1),
-                refcount: Cell::new(1),
+                len: str_len,
+                latin1: latin1 as u8,
                 data: [0; 0],
             });
         }
@@ -732,32 +783,42 @@ impl JsString {
     /// Creates a new [`JsString`] from `data`, without checking if the string is in the interner.
     fn from_slice_skip_interning(string: JsStr<'_>) -> Self {
         let count = string.len();
-        let ptr = Self::allocate_inner(count, string.is_latin1());
+        let is_latin1 = string.is_latin1();
 
-        // SAFETY: `allocate_inner` guarantees that `ptr` is a valid pointer.
-        let data = unsafe { (&raw mut (*ptr.as_ptr()).data).cast::<u8>() };
+        // Build the raw bytes in a Vec<u8> depending on variant.
+        let mut vec = if is_latin1 {
+            Vec::with_capacity(count)
+        } else {
+            Vec::with_capacity(count * 2)
+        };
 
-        // SAFETY:
-        // - We read `count = data.len()` elements from `data`, which is within the bounds of the slice.
-        // - `allocate_inner` must allocate at least `count` elements, which allows us to safely
-        //   write at least `count` elements.
-        // - `allocate_inner` should already take care of the alignment of `ptr`, and `data` must be
-        //   aligned to be a valid slice.
-        // - `allocate_inner` must return a valid pointer to newly allocated memory, meaning `ptr`
-        //   and `data` should never overlap.
-        unsafe {
-            // NOTE: The aligment is checked when we allocate the array.
-            #[allow(clippy::cast_ptr_alignment)]
-            match string.variant() {
-                JsStrVariant::Latin1(s) => {
-                    ptr::copy_nonoverlapping(s.as_ptr(), data.cast::<u8>(), count);
-                }
-                JsStrVariant::Utf16(s) => {
-                    ptr::copy_nonoverlapping(s.as_ptr(), data.cast::<u16>(), count);
+        match string.variant() {
+            JsStrVariant::Latin1(s) => {
+                vec.extend_from_slice(s);
+            }
+            JsStrVariant::Utf16(s) => {
+                // UTF-16 u16 slice -> bytes (native endian)
+                for &u in s {
+                    vec.extend_from_slice(&u.to_ne_bytes());
                 }
             }
         }
-        Self { ptr }
+
+        // Create a boxed slice of the raw bytes.
+        let boxed = vec.into_boxed_slice();
+
+        // Create the JsStringBox with tagged length (latin1 in LSB)
+        let tagged_len = TaggedLen::new(count, is_latin1);
+        let js_box = JsStringBox {
+            tagged_len,
+            data: boxed,
+        };
+
+        // Allocate in GC and wrap in TaggedGc.
+        let gc = Gc::new(js_box);
+        JsString {
+            ptr: TaggedGc::from_gc(gc),
+        }
     }
 
     /// Creates a new [`JsString`] from `data`.
@@ -772,35 +833,8 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn refcount(&self) -> Option<usize> {
-        if self.is_static() {
-            return None;
-        }
-
-        // SAFETY:
-        // `NonNull` and the constructions of `JsString` guarantee that `inner` is always valid.
-        let rc = unsafe { self.ptr.as_ref().refcount.get() };
-        Some(rc)
-    }
-}
-
-impl Clone for JsString {
-    #[inline]
-    fn clone(&self) -> Self {
-        if self.is_static() {
-            return Self { ptr: self.ptr };
-        }
-
-        // SAFETY: `NonNull` and the constructions of `JsString` guarantee that `inner` is always valid.
-        let inner = unsafe { self.ptr.as_ref() };
-
-        let strong = inner.refcount.get().wrapping_add(1);
-        if strong == 0 {
-            abort()
-        }
-
-        inner.refcount.set(strong);
-
-        Self { ptr: self.ptr }
+        // With GC there is no refcount, so we don't report one.
+        None
     }
 }
 
@@ -808,51 +842,6 @@ impl Default for JsString {
     #[inline]
     fn default() -> Self {
         StaticJsStrings::EMPTY_STRING
-    }
-}
-
-impl Drop for JsString {
-    #[inline]
-    fn drop(&mut self) {
-        // See https://doc.rust-lang.org/src/alloc/sync.rs.html#1672 for details.
-
-        if self.is_static() {
-            return;
-        }
-
-        // SAFETY: `NonNull` and the constructions of `JsString` guarantees that `raw` is always valid.
-        let inner = unsafe { self.ptr.as_ref() };
-
-        inner.refcount.set(inner.refcount.get() - 1);
-        if inner.refcount.get() != 0 {
-            return;
-        }
-
-        // SAFETY:
-        // All the checks for the validity of the layout have already been made on `alloc_inner`,
-        // so we can skip the unwrap.
-        let layout = unsafe {
-            if inner.is_latin1() {
-                Layout::for_value(inner)
-                    .extend(Layout::array::<u8>(inner.len()).unwrap_unchecked())
-                    .unwrap_unchecked()
-                    .0
-                    .pad_to_align()
-            } else {
-                Layout::for_value(inner)
-                    .extend(Layout::array::<u16>(inner.len()).unwrap_unchecked())
-                    .unwrap_unchecked()
-                    .0
-                    .pad_to_align()
-            }
-        };
-
-        // SAFETY:
-        // If refcount is 0 and we call drop, that means this is the last `JsString` which
-        // points to this memory allocation, so deallocating it is safe.
-        unsafe {
-            dealloc(self.ptr.cast().as_ptr(), layout);
-        }
     }
 }
 

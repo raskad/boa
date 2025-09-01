@@ -45,10 +45,10 @@ pub use datatypes::JsData;
 pub use jsobject::*;
 
 /// Const `constructor`, usually set on prototypes as a key to point to their respective constructor object.
-pub const CONSTRUCTOR: JsString = js_string!("constructor");
+pub const CONSTRUCTOR: JsString = StaticJsStrings::CONSTRUCTOR;
 
 /// Const `prototype`, usually set on constructors as a key to point to their respective prototype object.
-pub const PROTOTYPE: JsString = js_string!("prototype");
+pub const PROTOTYPE: JsString = StaticJsStrings::PROTOTYPE;
 
 /// A type alias for an object prototype.
 ///

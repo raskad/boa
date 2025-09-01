@@ -4,16 +4,53 @@ use super::JsString;
 use crate::JsStr;
 use paste::paste;
 use rustc_hash::{FxBuildHasher, FxHashSet};
-use std::{collections::HashSet, sync::LazyLock};
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+// Find the index of a static string in `RAW_STATICS` at compile time.
+const fn find_static_js_index(candidate: &str) -> usize {
+    const fn const_eq(lhs: &[u8], rhs: &[u8]) -> bool {
+        if lhs.len() != rhs.len() {
+            return false;
+        }
+
+        let mut i = 0;
+        while i < lhs.len() {
+            if lhs[i] != rhs[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    let len = RAW_STATICS.len();
+    let mut i = 0;
+    while i < len {
+        let s = RAW_STATICS[i].as_latin1();
+        // All static strings are latin1 encoded
+        let s = match s {
+            Some(s) => s,
+            None => panic!("static not latin1"),
+        };
+        if const_eq(s, candidate.as_bytes()) {
+            return i;
+        }
+        i += 1;
+    }
+
+    panic!("couldn't find the required string on the common string array");
+}
 
 macro_rules! well_known_statics {
     ( $( $(#[$attr:meta])* ($name:ident, $string:literal) ),+$(,)? ) => {
         $(
             paste!{
-                #[doc = "Gets the static `JsString` for `\"" $string "\"`."]
-                pub const $name: JsString = const {
-                    JsString::from_static_js_str(Self::find_static_js_string($string))
-                };
+                /// Compile-time index into `RAW_STATICS` for this well known string.
+                pub const [<$name _TAG>]: usize = find_static_js_index($string);
+
+                #[doc = "Static `JsString` for `\"" $string "\"`. This is a compile-time constant."]
+                pub const $name: JsString = JsString::from_static_tag(Self::[<$name _TAG>]);
             }
         )+
     };
@@ -196,6 +233,9 @@ impl StaticJsStrings {
         (PLAIN_YM_NAME, "PlainYearMonth"),
         (PLAIN_MD_NAME, "PlainMonthDay"),
         (ZONED_DT_NAME, "ZonedDateTime"),
+        (PROTOTYPE, "prototype"),
+        (CONSTRUCTOR, "constructor"),
+        (CONSOLE, "console"),
     }
 }
 
@@ -945,3 +985,15 @@ const RAW_STATICS: &[JsStr<'static>] = &[
     JsStr::latin1("_".as_bytes()),
     JsStr::latin1("$".as_bytes()),
 ];
+
+/// Returns a reference to the RAW_STATICS entry at `index`.
+pub(crate) const fn raw_statics_get(index: usize) -> &'static JsStr<'static> {
+    // Note: indexing a slice in a const fn will panic if out of bounds, which is fine here
+    // because callers use a compile-time computed index.
+    &RAW_STATICS[index]
+}
+
+/// Returns the length of RAW_STATICS.
+pub(crate) const fn raw_statics_len() -> usize {
+    RAW_STATICS.len()
+}

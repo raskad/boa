@@ -110,8 +110,8 @@ use crate::{
     JsBigInt, JsObject, JsSymbol, JsVariant, bigint::RawBigInt, object::ErasedVTableObject,
     symbol::RawJsSymbol,
 };
-use boa_gc::{Finalize, GcBox, Trace, custom_trace};
-use boa_string::{JsString, RawJsString};
+use boa_gc::{Finalize, GcBox, Gc, TaggedGc, Trace, custom_trace};
+use boa_string::{JsString, JsStringBox, RawJsString};
 use core::fmt;
 use static_assertions::const_assert;
 use std::{
@@ -673,10 +673,10 @@ impl NanBoxedValue {
     #[inline(always)]
     unsafe fn as_string_unchecked(&self) -> ManuallyDrop<JsString> {
         let addr = bits::untag_pointer(self.value());
-        // SAFETY: the inner address must hold a valid, non-null JsString.
+        // SAFETY: This is guaranteed by the caller.
         unsafe {
             ManuallyDrop::new(JsString::from_raw(NonNull::new_unchecked(
-                self.ptr.with_addr(addr).cast::<RawJsString>(),
+                self.ptr.with_addr(addr).cast::<GcBox<JsStringBox>>(),
             )))
         }
     }

@@ -304,6 +304,7 @@ impl<T: Trace + ?Sized> Gc<T> {
         unsafe { self.inner_ptr.as_ref() }.vtable
     }
 
+    #[track_caller]
     #[inline(always)]
     #[allow(clippy::inline_always)]
     pub(crate) fn inner_ptr(&self) -> NonNull<GcBox<T>> {
