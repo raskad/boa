@@ -300,6 +300,7 @@ const_assert!(f64::from_bits(bits::MASK_SYMBOL).is_nan());
 const_assert!(f64::from_bits(bits::MASK_BIGINT).is_nan());
 
 /// A NaN-boxed [`JsValue`]'s inner.
+#[derive(Clone, Copy)]
 pub(crate) struct NanBoxedValue {
     #[cfg(target_pointer_width = "32")]
     half: u32,
@@ -324,8 +325,20 @@ impl fmt::Debug for NanBoxedValue {
 
 impl Finalize for NanBoxedValue {
     fn finalize(&self) {
-        if let Some(o) = self.as_object() {
-            o.finalize();
+        match self.value() & bits::MASK_KIND {
+            bits::MASK_OBJECT => {
+                unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) }.finalize();
+            }
+            bits::MASK_STRING => {
+                unsafe { ManuallyDrop::into_inner(self.as_string_unchecked()) }.finalize();
+            }
+            bits::MASK_SYMBOL => {
+                unsafe { ManuallyDrop::into_inner(self.as_symbol_unchecked()) }.finalize();
+            }
+            bits::MASK_BIGINT => {
+                unsafe { ManuallyDrop::into_inner(self.as_bigint_unchecked()) }.finalize();
+            }
+            _ => {}
         }
     }
 }
@@ -333,32 +346,44 @@ impl Finalize for NanBoxedValue {
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe impl Trace for NanBoxedValue {
     custom_trace! {this, mark, {
-        if let Some(o) = this.as_object() {
-            mark(&o);
+        match this.value() & bits::MASK_KIND {
+            bits::MASK_OBJECT => {
+                mark(&unsafe { ManuallyDrop::into_inner(this.as_object_unchecked()) });
+            }
+            bits::MASK_STRING => {
+                mark(&unsafe { ManuallyDrop::into_inner(this.as_string_unchecked()) });
+            }
+            bits::MASK_SYMBOL => {
+                mark(&unsafe { ManuallyDrop::into_inner(this.as_symbol_unchecked()) });
+            }
+            bits::MASK_BIGINT => {
+                mark(&unsafe { ManuallyDrop::into_inner(this.as_bigint_unchecked()) });
+            }
+            _ => {}
         }
     }}
 }
 
-impl Clone for NanBoxedValue {
-    #[inline(always)]
-    fn clone(&self) -> Self {
-        if let Some(o) = self.as_object() {
-            Self::object(o.clone())
-        } else if let Some(s) = self.as_string() {
-            Self::string(s.clone())
-        } else if let Some(b) = self.as_bigint() {
-            Self::bigint(b.clone())
-        } else if let Some(s) = self.as_symbol() {
-            Self::symbol(s.clone())
-        } else {
-            Self {
-                #[cfg(target_pointer_width = "32")]
-                half: self.half,
-                ptr: self.ptr,
-            }
-        }
-    }
-}
+// impl Clone for NanBoxedValue {
+//     #[inline(always)]
+//     fn clone(&self) -> Self {
+//         if let Some(o) = self.as_object() {
+//             Self::object(o.clone())
+//         } else if let Some(s) = self.as_string() {
+//             Self::string(s.clone())
+//         } else if let Some(b) = self.as_bigint() {
+//             Self::bigint(b.clone())
+//         } else if let Some(s) = self.as_symbol() {
+//             Self::symbol(s.clone())
+//         } else {
+//             Self {
+//                 #[cfg(target_pointer_width = "32")]
+//                 half: self.half,
+//                 ptr: self.ptr,
+//             }
+//         }
+//     }
+// }
 
 impl NanBoxedValue {
     /// Creates a new `NanBoxedValue` from an u64 value without checking the validity
@@ -709,26 +734,26 @@ impl NanBoxedValue {
     }
 }
 
-impl Drop for NanBoxedValue {
-    #[inline(always)]
-    fn drop(&mut self) {
-        match self.value() & bits::MASK_KIND {
-            bits::MASK_OBJECT => {
-                unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) };
-            }
-            bits::MASK_STRING => {
-                unsafe { ManuallyDrop::into_inner(self.as_string_unchecked()) };
-            }
-            bits::MASK_SYMBOL => {
-                unsafe { ManuallyDrop::into_inner(self.as_symbol_unchecked()) };
-            }
-            bits::MASK_BIGINT => {
-                unsafe { ManuallyDrop::into_inner(self.as_bigint_unchecked()) };
-            }
-            _ => {}
-        }
-    }
-}
+// impl Drop for NanBoxedValue {
+//     #[inline(always)]
+//     fn drop(&mut self) {
+//         match self.value() & bits::MASK_KIND {
+//             bits::MASK_OBJECT => {
+//                 unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) };
+//             }
+//             bits::MASK_STRING => {
+//                 unsafe { ManuallyDrop::into_inner(self.as_string_unchecked()) };
+//             }
+//             bits::MASK_SYMBOL => {
+//                 unsafe { ManuallyDrop::into_inner(self.as_symbol_unchecked()) };
+//             }
+//             bits::MASK_BIGINT => {
+//                 unsafe { ManuallyDrop::into_inner(self.as_bigint_unchecked()) };
+//             }
+//             _ => {}
+//         }
+//     }
+// }
 
 #[cfg(test)]
 macro_rules! assert_type {

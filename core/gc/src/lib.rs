@@ -187,7 +187,7 @@ impl Allocator {
 
     fn manage_state(gc: &mut BoaGc) {
         if gc.runtime.bytes_allocated > gc.config.threshold {
-            Collector::collect(gc);
+            // Collector::collect(gc);
 
             // Post collection check
             // If the allocated bytes are still above the threshold, increase the threshold.
@@ -536,7 +536,7 @@ pub fn force_collect() {
         let mut gc = current.borrow_mut();
 
         if gc.runtime.bytes_allocated > 0 {
-            Collector::collect(&mut gc);
+            // Collector::collect(&mut gc);
         }
     });
 }

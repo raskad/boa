@@ -90,25 +90,28 @@ impl<T: Trace> TaggedGc<T> {
 impl<T: Trace + 'static> Clone for TaggedGc<T> {
     fn clone(&self) -> Self {
         // Only call `Gc::clone` if the pointer is not a tag.
-        match self.unwrap_ref() {
-            UnwrappedTaggedGcRef::Ptr(gc) => Self::from_gc(gc.clone()),
-            UnwrappedTaggedGcRef::Tag(tag) => Self::from_tag(tag),
-        }
+        // match self.unwrap_ref() {
+        //     UnwrappedTaggedGcRef::Ptr(gc) => Self::from_gc(*gc),
+        //     UnwrappedTaggedGcRef::Tag(tag) => Self::from_tag(tag),
+        // }
+        *self
     }
 }
 
-impl<T: Trace + 'static> Drop for TaggedGc<T> {
-    fn drop(&mut self) {
-        // dbg!(core::any::type_name::<T>());
-        let addr = self.0.inner_ptr().addr().get();
-        if addr & 1 == 0 {
-            // SAFETY: We have checked that the pointer is not a tag, so we can safely drop it.
-            unsafe {
-                ManuallyDrop::drop(&mut self.0);
-            }
-        }
-    }
-}
+impl<T: Trace> Copy for TaggedGc<T> {}
+
+// impl<T: Trace + 'static> Drop for TaggedGc<T> {
+//     fn drop(&mut self) {
+//         // dbg!(core::any::type_name::<T>());
+//         let addr = self.0.inner_ptr().addr().get();
+//         if addr & 1 == 0 {
+//             // SAFETY: We have checked that the pointer is not a tag, so we can safely drop it.
+//             unsafe {
+//                 ManuallyDrop::drop(&mut self.0);
+//             }
+//         }
+//     }
+// }
 
 /// The unwrapped value of a [`TaggedGc`] pointer.
 #[derive(Debug, Clone, Copy)]

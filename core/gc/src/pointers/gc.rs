@@ -1,3 +1,5 @@
+use boa_macros::Finalize;
+
 use crate::{
     Allocator, Ephemeron, GcErasedPointer, Tracer, WeakGc, custom_trace, finalizer_safe,
     internals::{EphemeronBox, GcBox, VTable},
@@ -49,6 +51,7 @@ impl Drop for NonTraceable {
 
 /// A type erased [`Gc<T>`] pointer type.
 #[repr(transparent)]
+#[derive(Clone, Copy, Finalize)]
 pub struct GcErased {
     inner: Gc<NonTraceable>,
 }
@@ -130,10 +133,6 @@ impl Debug for GcErased {
     }
 }
 
-impl Finalize for GcErased {
-    fn finalize(&self) {}
-}
-
 // SAFETY: We only have one transparent field in GcErased that needs trace,
 //         so this is safe.
 unsafe impl Trace for GcErased {
@@ -142,20 +141,20 @@ unsafe impl Trace for GcErased {
     });
 }
 
-impl Clone for GcErased {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
-}
-
 /// A garbage-collected pointer type over an immutable value.
+#[derive(Finalize)]
 pub struct Gc<T: Trace + ?Sized + 'static> {
     pub(crate) inner_ptr: NonNull<GcBox<T>>,
     pub(crate) marker: PhantomData<Rc<T>>,
 }
+
+impl<T: Trace + ?Sized> Clone for Gc<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Trace + ?Sized> Copy for Gc<T> {}
 
 impl<T: Trace + ?Sized> Gc<T> {
     /// Constructs a new `Gc<T>` with the given value.
@@ -318,15 +317,15 @@ impl<T: Trace + ?Sized> Gc<T> {
     }
 }
 
-impl<T: Trace + ?Sized> Finalize for Gc<T> {
-    fn finalize(&self) {
-        // SAFETY: inner_ptr should be alive when calling finalize.
-        // We don't call inner_ptr() to avoid overhead of calling finalizer_safe().
-        unsafe {
-            self.inner_ptr.as_ref().dec_ref_count();
-        }
-    }
-}
+// impl<T: Trace + ?Sized> Finalize for Gc<T> {
+//     fn finalize(&self) {
+//         // SAFETY: inner_ptr should be alive when calling finalize.
+//         // We don't call inner_ptr() to avoid overhead of calling finalizer_safe().
+//         unsafe {
+//             self.inner_ptr.as_ref().dec_ref_count();
+//         }
+//     }
+// }
 
 // SAFETY: `Gc` maintains it's own rootedness and implements all methods of
 // Trace. It is not possible to root an already rooted `Gc` and vice versa.
@@ -344,16 +343,16 @@ unsafe impl<T: Trace + ?Sized> Trace for Gc<T> {
     }
 }
 
-impl<T: Trace + ?Sized> Clone for Gc<T> {
-    fn clone(&self) -> Self {
-        let ptr = self.inner_ptr();
-        self.inner().inc_ref_count();
-        // SAFETY: though `ptr` doesn't come from a `into_raw` call, it essentially does the same,
-        // but it skips the call to `std::mem::forget` since we have a reference instead of an owned
-        // value.
-        unsafe { Self::from_raw(ptr) }
-    }
-}
+// impl<T: Trace + ?Sized> Clone for Gc<T> {
+//     fn clone(&self) -> Self {
+//         let ptr = self.inner_ptr();
+//         self.inner().inc_ref_count();
+//         // SAFETY: though `ptr` doesn't come from a `into_raw` call, it essentially does the same,
+//         // but it skips the call to `std::mem::forget` since we have a reference instead of an owned
+//         // value.
+//         unsafe { Self::from_raw(ptr) }
+//     }
+// }
 
 impl<T: Trace + ?Sized> Deref for Gc<T> {
     type Target = T;
@@ -363,13 +362,13 @@ impl<T: Trace + ?Sized> Deref for Gc<T> {
     }
 }
 
-impl<T: Trace + ?Sized> Drop for Gc<T> {
-    fn drop(&mut self) {
-        if finalizer_safe() {
-            Finalize::finalize(self);
-        }
-    }
-}
+// impl<T: Trace + ?Sized> Drop for Gc<T> {
+//     fn drop(&mut self) {
+//         if finalizer_safe() {
+//             Finalize::finalize(self);
+//         }
+//     }
+// }
 
 impl<T: Trace + Default> Default for Gc<T> {
     fn default() -> Self {
