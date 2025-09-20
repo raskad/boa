@@ -155,7 +155,7 @@ use crate::{
 };
 
 use std::sync::{Condvar, Mutex, MutexGuard};
-
+use boa_gc::{custom_trace, Finalize, Trace};
 use boa_string::JsString;
 use intrusive_collections::{LinkedList, LinkedListLink, UnsafeRef, intrusive_adapter};
 use rustc_hash::FxHashMap;
@@ -242,9 +242,18 @@ impl PartialEq for AsyncFutexWaiter {
 
 impl Eq for AsyncFutexWaiter {}
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Finalize)]
 pub(crate) struct AsyncPendingWaiters {
     waiters: FxHashMap<AsyncFutexWaiter, (ResolvingFunctions, Option<OnceFlag>)>,
+}
+
+// SAFETY: All object that could be traced are marked.
+unsafe impl Trace for AsyncPendingWaiters {
+    custom_trace!(this, mark, {
+        for (_, (f, _)) in &this.waiters {
+            mark(f);
+        }
+    });
 }
 
 impl AsyncPendingWaiters {

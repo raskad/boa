@@ -48,6 +48,7 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     strongs: Vec::default(),
     weaks: Vec::default(),
     weak_maps: Vec::default(),
+    roots: Roots::new(),
 }));
 
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +85,7 @@ struct BoaGc {
     strongs: Vec<GcErasedPointer>,
     weaks: Vec<EphemeronPointer>,
     weak_maps: Vec<ErasedWeakMapBoxPointer>,
+    roots: Roots,
 }
 
 impl Drop for BoaGc {
@@ -185,6 +187,9 @@ impl Allocator {
         })
     }
 
+    // TODO: Currently this really does nothing.
+    // TODO: We can only collect at safe points, so collecting on allocate does not work.
+    // TODO: We could OOM panic here or set a flag for the next safe point to collect (probably superfluous).
     fn manage_state(gc: &mut BoaGc) {
         if gc.runtime.bytes_allocated > gc.config.threshold {
             // Collector::collect(gc);
@@ -206,6 +211,42 @@ struct Unreachables {
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
 }
 
+#[derive(Debug)]
+struct Roots {
+    roots: Vec<GcErasedPointer>,
+}
+
+impl Roots {
+    fn new() -> Self {
+        Self { roots: Vec::new() }
+    }
+
+    fn add_root(&mut self, root: GcErasedPointer) {
+        self.roots.push(root);
+    }
+
+    fn remove_root(&mut self, root: GcErasedPointer) {
+        self.roots.retain(|r| r != &root);
+    }
+
+    fn roots(&self) -> &[GcErasedPointer] {
+        &self.roots
+    }
+
+    /// Trace gc objects, beginning from the roots.
+    fn trace(&self) {
+        for root in &self.roots {
+            // SAFETY: All roots must always be valid. A root cannot be collected while in the root list.
+            let trace_non_roots_fn = unsafe { root.as_ref() }.trace_non_roots_fn();
+
+            // SAFETY: The function pointer is appropriate for this root because we extract it from it's VTable.
+            unsafe {
+                trace_non_roots_fn(*root);
+            }
+        }
+    }
+}
+
 /// This collector currently functions in four main phases
 ///
 /// Mark -> Finalize -> Mark -> Sweep
@@ -225,7 +266,13 @@ impl Collector {
     fn collect(gc: &mut BoaGc) {
         gc.runtime.collections += 1;
 
-        Self::trace_non_roots(gc);
+        // This starts at the roots and traces trough all referenced objects.
+        // All objects that are live have their root count increased here.
+        // TODO: After we have moved to only use this tracing, can we mark the objects here?
+        gc.roots.trace();
+
+        // TODO: Can this be removed? Why did we trace weak objects in this method?
+        // Self::trace_non_roots(gc);
 
         let mut tracer = Tracer::new();
 
@@ -314,7 +361,7 @@ impl Collector {
         for node in strongs {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let node_ref = unsafe { node.as_ref() };
-            if node_ref.is_rooted() {
+            if node_ref.is_reachable() {
                 tracer.enqueue(*node);
 
                 // SAFETY: all nodes must be valid as this phase cannot drop any node.
@@ -348,7 +395,7 @@ impl Collector {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let eph_ref = unsafe { eph.as_ref() };
             let header = eph_ref.header();
-            if header.is_rooted() {
+            if header.is_reachable() {
                 header.mark();
             }
             // SAFETY: the garbage collector ensures `eph_ref` always points to valid data.
@@ -455,7 +502,7 @@ impl Collector {
             let node_ref = unsafe { node.as_ref() };
             if node_ref.is_marked() {
                 node_ref.header.unmark();
-                node_ref.reset_non_root_count();
+                node_ref.reset_reachable();
 
                 true
             } else {
@@ -480,7 +527,7 @@ impl Collector {
             let header = eph_ref.header();
             if header.is_marked() {
                 header.unmark();
-                header.reset_non_root_count();
+                header.reset_reachable();
 
                 true
             } else {
@@ -530,14 +577,32 @@ impl Collector {
     }
 }
 
+/// Add an existing gc pointer as a root.
+pub fn add_root<T: Trace>(ptr: Gc<T>) {
+    BOA_GC.with(|current| {
+        let mut gc = current.borrow_mut();
+        let erased = ptr.as_erased_pointer();
+        gc.roots.add_root(erased);
+    })
+}
+
+/// Remove an existing gc pointer from the list of roots.
+pub fn remove_root<T: Trace>(ptr: Gc<T>) {
+    BOA_GC.with(|current| {
+        let mut gc = current.borrow_mut();
+        let erased = ptr.as_erased_pointer();
+        gc.roots.remove_root(erased);
+    })
+}
+
 /// Forcefully runs a garbage collection of all unaccessible nodes.
 pub fn force_collect() {
     BOA_GC.with(|current| {
         let mut gc = current.borrow_mut();
 
-        if gc.runtime.bytes_allocated > 0 {
-            // Collector::collect(&mut gc);
-        }
+        // if gc.runtime.bytes_allocated > 0 {
+            Collector::collect(&mut gc);
+        // }
     });
 }
 

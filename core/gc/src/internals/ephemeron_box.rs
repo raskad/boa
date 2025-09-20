@@ -99,18 +99,8 @@ impl<K: Trace + ?Sized, V: Trace> EphemeronBox<K, V> {
     }
 
     #[inline]
-    pub(crate) fn inc_ref_count(&self) {
-        self.header.inc_ref_count();
-    }
-
-    #[inline]
-    pub(crate) fn dec_ref_count(&self) {
-        self.header.dec_ref_count();
-    }
-
-    #[inline]
-    pub(crate) fn inc_non_root_count(&self) {
-        self.header.inc_non_root_count();
+    pub(crate) fn set_reachable(&self) {
+        self.header.set_reachable();
     }
 }
 

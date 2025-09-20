@@ -35,32 +35,22 @@ impl<T: Trace + ?Sized> GcBox<T> {
     }
 
     #[inline]
-    pub(crate) fn inc_ref_count(&self) {
-        self.header.inc_ref_count();
+    pub(crate) fn set_reachable(&self) {
+        self.header.set_reachable();
     }
 
-    #[inline]
-    pub(crate) fn dec_ref_count(&self) {
-        self.header.dec_ref_count();
+    pub(crate) fn reset_reachable(&self) {
+        self.header.reset_reachable();
     }
 
-    #[inline]
-    pub(crate) fn inc_non_root_count(&self) {
-        self.header.inc_non_root_count();
-    }
-
-    pub(crate) fn reset_non_root_count(&self) {
-        self.header.reset_non_root_count();
-    }
-
-    /// Check if the gc object is rooted.
+    /// Check if the gc object is reachable from the gc roots.
     ///
     /// # Note
     ///
     /// This only gives valid result if the we have run through the
     /// tracing non roots phase.
-    pub(crate) fn is_rooted(&self) -> bool {
-        self.header.is_rooted()
+    pub(crate) fn is_reachable(&self) -> bool {
+        self.header.is_reachable()
     }
 
     pub(crate) fn trace_fn(&self) -> TraceFn {

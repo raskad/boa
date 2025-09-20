@@ -100,6 +100,18 @@ pub struct Vm {
     pub(crate) trace: bool,
 }
 
+// TODO: impl trace
+// pub(crate) frame: CallFrame,
+// pub(crate) frames: Vec<CallFrame>,
+// pub(crate) stack: Stack: Trace,
+// pub(crate) return_value: JsValue: Trace,
+// pub(crate) pending_exception: Option<JsError>,
+// pub(crate) environments: EnvironmentStack,
+// pub(crate) native_active_function: Option<JsObject>: Trace,
+// pub(crate) realm: Realm,
+// pub(crate) shadow_stack: ShadowStack: Trace,
+
+
 /// The stack holds the [`JsValue`]s that the VM is operationg on.
 ///
 /// The stack is persistent across frames.

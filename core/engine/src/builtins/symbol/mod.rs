@@ -31,6 +31,7 @@ use crate::{
     symbol::JsSymbol,
     value::JsValue,
 };
+use boa_gc::{Trace, Finalize};
 use rustc_hash::FxHashMap;
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
@@ -41,6 +42,7 @@ use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 // advanced users to utilize it. On the other hand, almost every JS programmer uses `JsString`s, and
 // the first option would impact performance for all `JsString`s in general. For those reasons, we
 // opted for the second option, but we should try to optimize this in the future.
+#[derive(Trace, Finalize)]
 pub(crate) struct GlobalSymbolRegistry {
     keys: FxHashMap<Box<[u16]>, JsSymbol>,
     symbols: FxHashMap<JsSymbol, Box<[u16]>>,

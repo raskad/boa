@@ -8,7 +8,7 @@ use boa_ast::Position;
 
 mod builder;
 
-use boa_gc::{Finalize, Trace};
+use boa_gc::{custom_trace, Finalize, Gc, Trace};
 use boa_string::JsString;
 pub(crate) use builder::SourceMapBuilder;
 
@@ -18,11 +18,9 @@ use crate::SpannedSourceText;
 mod tests;
 
 /// Source information.
-#[derive(Debug, Default, Clone, Finalize, Trace)]
-// SAFETY: Nothing in Inner needs tracing, so this is safe.
-#[boa_gc(unsafe_empty_trace)]
+#[derive(Debug, Default, Clone, Trace, Finalize)]
 pub(crate) struct SourceInfo {
-    inner: Rc<Inner>,
+    inner: Gc<Inner>,
 }
 
 impl SourceInfo {
@@ -32,7 +30,7 @@ impl SourceInfo {
         source_text_spanned: SpannedSourceText,
     ) -> Self {
         Self {
-            inner: Rc::new(Inner {
+            inner: Gc::new(Inner {
                 map: source_map,
                 function_name,
                 text_spanned: source_text_spanned,
@@ -53,12 +51,19 @@ impl SourceInfo {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Finalize)]
 struct Inner {
     map: SourceMap,
     function_name: JsString,
 
     text_spanned: SpannedSourceText,
+}
+
+// SAFETY: Add object that need tracing are marked.
+unsafe impl Trace for Inner {
+    custom_trace!(this, mark, {
+        mark(&this.function_name);
+    });
 }
 
 /// Bytecode to source code mapping.

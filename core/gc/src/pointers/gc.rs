@@ -335,7 +335,7 @@ unsafe impl<T: Trace + ?Sized> Trace for Gc<T> {
     }
 
     unsafe fn trace_non_roots(&self) {
-        self.inner().inc_non_root_count();
+        self.inner().set_reachable();
     }
 
     fn run_finalizer(&self) {

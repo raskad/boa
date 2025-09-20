@@ -174,6 +174,18 @@ impl Default for Context {
     }
 }
 
+impl Context {
+    fn find_roots(&self) {
+        // pub(crate) vm: Vm,
+
+        // pub(crate) kept_alive: Vec<JsObject>: Trace,
+        // root_shape: RootShape: Trace,
+        // pub(crate) pending_waiters: AsyncPendingWaiters: Trace,
+        // data: HostDefined: Trace,
+        // pub(crate) global_symbol_registry: GlobalSymbolRegistry: Trace,
+    }
+}
+
 // ==== Public API ====
 impl Context {
     /// Create a new [`ContextBuilder`] to specify the [`Interner`] and/or

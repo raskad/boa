@@ -1,6 +1,6 @@
 use std::fmt::{Display, Write};
 
-use boa_gc::{Finalize, Trace};
+use boa_gc::{custom_trace, Finalize, Trace};
 use boa_string::JsString;
 use thin_vec::ThinVec;
 
@@ -19,7 +19,7 @@ impl Backtrace {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Finalize)]
 pub(crate) enum ShadowEntry {
     Native {
         function_name: Option<JsString>,
@@ -29,6 +29,16 @@ pub(crate) enum ShadowEntry {
         pc: u32,
         source_info: SourceInfo,
     },
+}
+
+// SAFETY: All object that could be traced are marked.
+unsafe impl Trace for ShadowEntry {
+    custom_trace!(this, mark, {
+        match &this {
+            ShadowEntry::Native{ function_name, .. } => mark(function_name),
+            ShadowEntry::Bytecode{source_info, ..} => mark(source_info),
+        }
+    });
 }
 
 impl Display for ShadowEntry {
